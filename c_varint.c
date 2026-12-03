@@ -3,7 +3,7 @@
 #include <stdint.h>
 #include <sys/cdefs.h>
 
-const int64_t zigzag_decode(uint64_t value) {
+int64_t zigzag_decode(uint64_t value) {
   return (int64_t)(value >> 1) ^ -(int64_t)(value & 1);
 }
 
@@ -66,12 +66,12 @@ uint64_t gather7_swar(uint64_t a) {
   return a;
 }
 
-__attribute__((target("bmi2"))) inline uint32_t
+__attribute__((target("bmi2"))) static inline uint32_t
 raw_bytes_to_u32_bmi2_v1(uint64_t a) {
   return (uint32_t)_pext_u64(a, 0x0000000f7f7f7f7f);
 }
 
-inline uint32_t raw_bytes_to_u32_bitwise_v1(uint64_t a) {
+static inline uint32_t raw_bytes_to_u32_bitwise_v1(uint64_t a) {
   return (uint32_t)gather7_swar(a);
 }
 
@@ -87,13 +87,13 @@ static typeof(raw_bytes_to_u32_bitwise_v1) *raw_bytes_to_u32_resolver(void) {
 uint32_t raw_bytes_to_u32(uint64_t a)
     __attribute__((ifunc("raw_bytes_to_u32_resolver")));
 
-__attribute__((target("bmi2"))) inline uint64_t
+__attribute__((target("bmi2"))) static inline uint64_t
 raw_bytes_to_u64_bmi2_v1(uint64_t a, uint64_t b) {
   return (_pext_u64(a, 0x7f7f7f7f7f7f7f7f)) |
          ((_pext_u64(b, 0x000000000000017f)) << 56);
 }
 
-inline uint64_t raw_bytes_to_u64_bitwise_v1(uint64_t a, uint64_t b) {
+static inline uint64_t raw_bytes_to_u64_bitwise_v1(uint64_t a, uint64_t b) {
   return gather7_swar(a) | ((b & 0x7f) << 56) | ((b & 0x100) << 55);
 }
 
@@ -138,7 +138,7 @@ decode_varint_uint64_bmi1_bmi2_v1(uint8_t const *const buffer) {
 
   // All ones if the varint continues into the second word. A mask, not a
   // multiply: imul would put 3 cycles on the dependency chain.
-  const uint64_t second = (uint64_t)(msb_inv0 == 0);
+  const uint64_t second = -(uint64_t)(msb_inv0 == 0);
   uint64_t len_bits0 = _tzcnt_u64(msb_inv0) + (msb_inv0 != 0);
   uint64_t len_bits1 = (_tzcnt_u64(msb_inv1) + 1) & second;
   uint64_t num0 = byts0 & (msb_inv0 ^ (msb_inv0 - 1));
@@ -168,7 +168,7 @@ decode_varint_uint64_bmi1_v1(uint8_t const *const buffer) {
 
   // All ones if the varint continues into the second word. A mask, not a
   // multiply: imul would put 3 cycles on the dependency chain.
-  const uint64_t second = (uint64_t)(msb_inv0 == 0);
+  const uint64_t second = -(uint64_t)(msb_inv0 == 0);
   uint64_t len_bits0 = _tzcnt_u64(msb_inv0) + (msb_inv0 != 0);
   uint64_t len_bits1 = (_tzcnt_u64(msb_inv1) + 1) & second;
   uint64_t num0 = byts0 & (msb_inv0 ^ (msb_inv0 - 1));

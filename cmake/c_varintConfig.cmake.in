@@ -1,0 +1,5 @@
+@PACKAGE_INIT@
+
+include("${CMAKE_CURRENT_LIST_DIR}/c_varintTargets.cmake")
+
+check_required_components(c_varint)

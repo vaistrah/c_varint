@@ -33,7 +33,7 @@ uint64_t raw_bytes_to_u64(uint64_t a, uint64_t b);
 uint32_t raw_bytes_to_u32(uint64_t a);
 
 retval_t decode_varint_uint32(const uint8_t *buffer);
-retval_t encode_varint_uint64(const uint8_t *buffer);
+retval_t decode_varint_uint64(const uint8_t *buffer);
 
 #ifdef __cplusplus
 }
