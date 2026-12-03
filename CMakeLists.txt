@@ -21,6 +21,11 @@ endif()
 option(BUILD_SHARED_LIBS "Build c_varint as a shared library instead of static" OFF)
 option(C_VARINT_BUILD_TESTS "Build the c_varint test suite" ${C_VARINT_IS_TOP_LEVEL})
 option(C_VARINT_INSTALL "Generate install rules for c_varint" ${C_VARINT_IS_TOP_LEVEL})
+option(C_VARINT_BUILD_BENCHMARKS "Build the c_varint benchmarks" OFF)
+# Compile out an instruction-set path. The ifunc resolvers fall back to the
+# next implementation (BMI1+BMI2 -> BMI1 -> portable loop).
+option(C_VARINT_DISABLE_BMI1 "Compile out BMI1 decoders (also removes BMI1+BMI2)" OFF)
+option(C_VARINT_DISABLE_BMI2 "Compile out BMI2 (pext) implementations" OFF)
 
 # ---------------------------------------------------------------------------
 # Platform check: the library dispatches via GNU ifunc + __builtin_cpu_supports
@@ -50,6 +55,15 @@ target_include_directories(c_varint
 
 target_compile_features(c_varint PUBLIC c_std_23)
 
+# PUBLIC so that consumers (tests, benchmarks) see the same configuration as
+# the library they link against.
+if(C_VARINT_DISABLE_BMI1)
+  target_compile_definitions(c_varint PUBLIC _C_VARINT_DISABLE_BMI1)
+endif()
+if(C_VARINT_DISABLE_BMI2)
+  target_compile_definitions(c_varint PUBLIC _C_VARINT_DISABLE_BMI2)
+endif()
+
 set_target_properties(c_varint PROPERTIES
   POSITION_INDEPENDENT_CODE ON
   VERSION ${PROJECT_VERSION}
@@ -66,6 +80,13 @@ endif()
 if(C_VARINT_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)
+endif()
+
+# ---------------------------------------------------------------------------
+# Benchmarks
+# ---------------------------------------------------------------------------
+if(C_VARINT_BUILD_BENCHMARKS)
+  add_subdirectory(bench)
 endif()
 
 # ---------------------------------------------------------------------------

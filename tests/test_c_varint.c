@@ -39,16 +39,7 @@ static int g_checks = 0;
 // Internal implementation variants (exported but not in the public header)
 // ---------------------------------------------------------------------------
 #ifdef C_VARINT_TEST_INTERNALS
-extern retval_t decode_varint_loop_v1(const uint8_t *buffer);
-extern retval_t decode_varint_loop_v2(const uint8_t *buffer);
-extern uint8_t encode_varint_loop_v1(uint64_t value, uint8_t *out,
-                                     uint8_t *len);
-extern uint64_t gather7_swar(uint64_t a);
-extern uint64_t bytecnt_uint32_bmi1_v1(const uint8_t *buffer);
-extern retval_t decode_varint_uint32_bmi1_v1(const uint8_t *buffer);
-extern retval_t decode_varint_uint32_bmi1_bmi2_v1(const uint8_t *buffer);
-extern retval_t decode_varint_uint64_bmi1_v1(const uint8_t *buffer);
-extern retval_t decode_varint_uint64_bmi1_bmi2_v1(const uint8_t *buffer);
+#include "c_varint_internal.h"
 #endif
 
 typedef retval_t (*decode_fn)(const uint8_t *);
@@ -241,6 +232,7 @@ static void test_decode(void) {
   const int has_bmi = __builtin_cpu_supports("bmi");
   const int has_bmi2 = __builtin_cpu_supports("bmi2");
 
+#if defined(_C_VARINT_HAVE_BMI1)
   if (has_bmi) {
     check_decoder_u32("uint32_bmi1_v1", decode_varint_uint32_bmi1_v1, values,
                       n);
@@ -259,7 +251,12 @@ static void test_decode(void) {
   } else {
     printf("skipping bmi1 variants: CPU lacks BMI1\n");
   }
+#else
+  (void)has_bmi;
+  printf("skipping bmi1 variants: disabled by _C_VARINT_DISABLE_BMI1\n");
+#endif
 
+#if defined(_C_VARINT_HAVE_BMI1_BMI2)
   if (has_bmi && has_bmi2) {
     check_decoder_u32("uint32_bmi1_bmi2_v1", decode_varint_uint32_bmi1_bmi2_v1,
                       values, n);
@@ -271,6 +268,10 @@ static void test_decode(void) {
   } else {
     printf("skipping bmi1+bmi2 variants: CPU lacks BMI1/BMI2\n");
   }
+#else
+  (void)has_bmi2;
+  printf("skipping bmi1+bmi2 variants: disabled by _C_VARINT_DISABLE_BMI*\n");
+#endif
 #endif
 }
 

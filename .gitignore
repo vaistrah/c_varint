@@ -370,3 +370,6 @@ tags
 
 # End of https://www.toptal.com/developers/gitignore/api/cmake,c++,emacs,vim,notepadpp,c,python,vcpkg,conan
 
+
+# Benchmark builds
+/build-bench/
