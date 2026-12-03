@@ -4,6 +4,8 @@ Fast varint (LEB128 / protobuf-style) and zigzag encoding/decoding in C.
 Decoders pick the best implementation for the CPU at load time through GNU
 `ifunc`: BMI1+BMI2, then BMI1 only, then a portable loop.
 
+This is inspired by: https://github.com/as-com/varint-simd
+
 ## Requirements
 
 - CMake ≥ 3.30
