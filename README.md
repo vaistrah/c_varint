@@ -1,8 +1,9 @@
 # c_varint
 
 Fast varint (LEB128 / protobuf-style) and zigzag encoding/decoding in C.
-Decoders pick the best implementation for the CPU at load time through GNU
-`ifunc`: BMI1+BMI2, then BMI1 only, then a portable loop.
+Implementations are selected at compile time: CMake detects the build host's
+CPU features and compiles in the BMI1+BMI2, BMI1 and portable-loop decoders
+it supports. Each one is callable by name, and you pick the one that fits.
 
 This is inspired by: https://github.com/as-com/varint-simd
 
@@ -10,7 +11,7 @@ This is inspired by: https://github.com/as-com/varint-simd
 
 - CMake ≥ 3.30
 - GCC or Clang with C23 support
-- Linux (or another ELF platform with `ifunc`) on x86-64
+- x86-64
 
 ## Build
 
@@ -27,8 +28,8 @@ cmake --build build
 | `C_VARINT_BUILD_TESTS` | `ON` (top-level project) | Builds the test suite in `tests/`             |
 | `C_VARINT_INSTALL`     | `ON` (top-level project) | Generates install rules                       |
 | `C_VARINT_BUILD_BENCHMARKS` | `OFF`               | Builds `bench/bench_c_varint`                 |
-| `C_VARINT_DISABLE_BMI2` | `OFF`                   | Defines `_C_VARINT_DISABLE_BMI2`: removes the BMI2 (`pext`) code |
-| `C_VARINT_DISABLE_BMI1` | `OFF`                   | Defines `_C_VARINT_DISABLE_BMI1`: removes the BMI1 code, and with it BMI1+BMI2 |
+| `C_VARINT_DISABLE_BMI2` | auto: `ON` if the CPU lacks BMI2 | Defines `_C_VARINT_DISABLE_BMI2`: removes the BMI2 (`pext`) code |
+| `C_VARINT_DISABLE_BMI1` | auto: `ON` if the CPU lacks BMI1 | Defines `_C_VARINT_DISABLE_BMI1`: removes the BMI1 code, and with it BMI1+BMI2 |
 
 When c_varint is pulled in with `add_subdirectory` or `FetchContent`, tests
 and install rules are off by default.
@@ -46,53 +47,67 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DC_VARINT
 ctest --test-dir build --output-on-failure
 ```
 
-The tests check the public API and every internal decoder variant. They skip
-the BMI1/BMI2 variants when the CPU doesn't support those instructions.
+The tests check the aliases and every implementation compiled into the
+build. Paths removed by `_C_VARINT_DISABLE_*` are reported as skipped.
 
 ## Selecting implementations
 
-Each decoder is a GNU `ifunc`. Its resolver picks the first implementation
-that the CPU supports and that was compiled in:
+There is no runtime dispatch. When you configure the project, CMake runs a
+small probe (`__builtin_cpu_supports`) on the build host and sets the
+`C_VARINT_DISABLE_*` options' defaults from it: a path the CPU lacks is
+compiled out. The probe cannot run when cross-compiling, so then both paths
+are off by default. Either option can be set explicitly; enabling a path the
+build host lacks only prints a warning, because the library may be meant for
+another machine.
 
-1. BMI1 + BMI2
-2. BMI1
-3. portable loop
+The result is written to a generated `c_varint_config.h` (as
+`_C_VARINT_DISABLE_BMI1` / `_C_VARINT_DISABLE_BMI2`), which `c_varint.h`
+includes and which is installed next to it. Code that uses the library
+therefore sees the same configuration. Without CMake, pass the macros with
+`-D` when you compile the library and your code.
 
-`-D_C_VARINT_DISABLE_BMI2` and `-D_C_VARINT_DISABLE_BMI1` remove an
-instruction-set path at compile time, and the resolver then falls through to
-the next one. The `C_VARINT_DISABLE_*` CMake options set these macros as
-PUBLIC compile definitions, so code that links the library sees the same
-configuration. A future ISA path (e.g. AVX2) will get its own
-`_C_VARINT_DISABLE_<ISA>` macro.
+`c_varint.h` declares only the implementations that were compiled in, and
+defines `_C_VARINT_HAVE_BMI1`, `_C_VARINT_HAVE_BMI2` and
+`_C_VARINT_HAVE_BMI1_BMI2` to match:
 
-`GLIBC_TUNABLES` (e.g. `glibc.cpu.hwcaps=-BMI2`) does **not** change which
-decoder runs. The resolvers use `__builtin_cpu_supports`, which runs CPUID
-itself. glibc's own `CPU_FEATURE_ACTIVE` does respect the tunable:
+| Function                                    | Needs        | Reads        |
+|---------------------------------------------|--------------|--------------|
+| `decode_varint_uint32_bmi1_bmi2_v1`         | BMI1 + BMI2  | 8 bytes      |
+| `decode_varint_uint64_bmi1_bmi2_v1`         | BMI1 + BMI2  | 16 bytes     |
+| `decode_varint_uint32_bmi1_v1`              | BMI1         | 8 bytes      |
+| `decode_varint_uint64_bmi1_v1`              | BMI1         | 16 bytes     |
+| `decode_varint_loop_v1`, `_loop_v2`         | –            | ≤ 10 bytes   |
+| `raw_bytes_to_u32_bmi2_v1`, `_u64_bmi2_v1`  | BMI2         | –            |
+| `raw_bytes_to_u32_bitwise_v1`, `_u64_bitwise_v1` | –       | –            |
 
-```
-$ ./probe                                              # no tunable
-builtin: bmi=1 bmi2=1 | glibc active: bmi1=1 bmi2=1
-$ GLIBC_TUNABLES=glibc.cpu.hwcaps=-BMI1,-BMI2 ./probe
-builtin: bmi=1 bmi2=1 | glibc active: bmi1=0 bmi2=0
-```
+`decode_varint_uint32`, `decode_varint_uint64`, `raw_bytes_to_u32` and
+`raw_bytes_to_u64` are `static inline` aliases for the best implementation
+compiled in (BMI1+BMI2, then BMI1, then the loop). Calling a BMI function on
+a CPU without that instruction set is undefined (typically `SIGILL`), so it
+is up to you to pick an implementation that matches the machine the code
+runs on. A future ISA path (e.g. AVX2) will get its own
+`_C_VARINT_DISABLE_<ISA>` / `_C_VARINT_HAVE_<ISA>` macros.
 
 ## Benchmarks
 
 ```sh
-bench/run_benchmarks.sh            # 1,000,000 varints, 20 timed passes each
+bench/run_benchmarks.sh            # 1,000,000 varints, 100 timed passes each
 bench/run_benchmarks.sh -n 100000 -r 5
 ```
 
-The script builds three configurations under `build-bench/`: `default`,
-`no-bmi2` and `no-bmi1`. It runs each one with `GLIBC_TUNABLES` unset,
-`glibc.cpu.hwcaps=-BMI2` and `glibc.cpu.hwcaps=-BMI1,-BMI2`, pinned to one
-CPU with `taskset` when that is available. The combined table goes to
+The script builds three configurations under `build-bench/`: `default` (the
+paths CMake detected), `no-bmi2` and `no-bmi1`. It runs each one once,
+pinned to one CPU with `taskset` when that is available. The combined table goes to
 stdout and to `build-bench/results.txt`.
 
 Each run encodes the varints into one buffer and decodes it front to back,
-moving forward by each result's `length`. It times the public ifunc (the
-column shows what it resolved to) and every compiled-in variant directly. A
-checksum verifies every pass. Data sets:
+moving forward by each result's `length`. It times the `decode_varint_uint32/64`
+alias (the column shows which implementation it calls) and every
+compiled-in implementation directly. A
+checksum verifies every pass. Each row reports the mean, sample standard
+deviation, p95 and p99 of the per-pass time in ns per varint (nearest-rank
+percentiles over the timed passes; 3 warm-up passes are excluded), and
+throughput computed from the mean. Data sets:
 
 | Data set    | Encoded length                        |
 |-------------|---------------------------------------|
@@ -106,7 +121,7 @@ To run one build by hand:
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DC_VARINT_BUILD_BENCHMARKS=ON
 cmake --build build
-build/bench/bench_c_varint -H -n 1000000 -r 20
+build/bench/bench_c_varint -H -n 1000000 -r 100
 ```
 
 ## Install
@@ -119,7 +134,7 @@ cmake --install build --prefix "$HOME/.local"  # or into a prefix of your choice
 This installs:
 
 - `lib/libc_varint.a`, or `lib/libc_varint.so*` when built shared
-- `include/c_varint.h`
+- `include/c_varint.h` and `include/c_varint_config.h` (this build's configuration)
 - `lib/cmake/c_varint/` (CMake package config for `find_package`)
 - `lib/pkgconfig/c_varint.pc`
 
@@ -159,5 +174,10 @@ cc main.c $(pkg-config --cflags --libs c_varint)
 // The fast paths read 8 bytes (uint32) or 16 bytes (uint64) from the buffer,
 // so make sure that many bytes are readable.
 uint8_t buf[16] = {0xac, 0x02};
-retval_t r = decode_varint_uint64(buf); // r.value == 300, r.length == 2
+retval_t r = decode_varint_uint64(buf); // best compiled-in implementation
+                                        // r.value == 300, r.length == 2
+
+#if defined(_C_VARINT_HAVE_BMI1)
+r = decode_varint_uint64_bmi1_v1(buf);  // or name one explicitly
+#endif
 ```

@@ -6,18 +6,19 @@
 // against the expected checksum.
 //
 // Output: one whitespace-separated row per (data set, decoder). The first
-// two columns are the build configuration (_C_VARINT_DISABLE_* macros) and
-// the GLIBC_TUNABLES value, so rows from several runs can be combined.
+// column is the build configuration (_C_VARINT_DISABLE_* macros), so rows
+// from several builds can be combined.
+// Timing columns are ns per varint over the timed passes (warm-up passes
+// excluded): mean, sample std-dev, and nearest-rank p95/p99. Throughput
+// columns use the mean pass time.
 //
-// Usage: bench_c_varint [-n count] [-r repeats] [-H]
+// Usage: bench_c_varint [-n count] [-r repeats] [-H]   (defaults: 1000000, 100)
 //   -H  print the column header row first
 
-#define _GNU_SOURCE
 #include "c_varint.h"
-#include "c_varint_internal.h"
 
-#include <dlfcn.h>
 #include <inttypes.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,7 +31,7 @@ enum { PAD = 16 }; // the fast paths read up to 16 bytes past the start
 enum { WARMUP = 3 };
 
 // ---------------------------------------------------------------------------
-// Build configuration and dispatch introspection
+// Build configuration
 // ---------------------------------------------------------------------------
 
 static const char *build_label(void) {
@@ -65,17 +66,23 @@ static const variant_t k_variants[] = {
 };
 enum { NVARIANTS = sizeof k_variants / sizeof k_variants[0] };
 
-// Name of the implementation the ifunc `sym` resolves to. dlsym runs the
-// resolver, so this reflects what the process actually dispatches to.
-static const char *resolved_name(const char *sym) {
-  void *p = dlsym(RTLD_DEFAULT, sym);
-  if (!p)
-    return "unknown";
-  for (size_t i = 0; i < NVARIANTS; ++i)
-    if ((void *)k_variants[i].fn == p)
-      return k_variants[i].name;
-  return "unknown";
-}
+// The implementation the decode_varint_uint32/uint64 aliases call; this
+// mirrors the #if chain in c_varint.h.
+#if defined(_C_VARINT_HAVE_BMI1_BMI2)
+#define ALIAS_U32 "uint32_bmi1_bmi2_v1"
+#define ALIAS_U64 "uint64_bmi1_bmi2_v1"
+#elif defined(_C_VARINT_HAVE_BMI1)
+#define ALIAS_U32 "uint32_bmi1_v1"
+#define ALIAS_U64 "uint64_bmi1_v1"
+#else
+#define ALIAS_U32 "loop_v1"
+#define ALIAS_U64 "loop_v1"
+#endif
+
+// The aliases are static inline; wrap them so they can be timed through the
+// same function pointer as the variants.
+static retval_t alias_u32(const uint8_t *p) { return decode_varint_uint32(p); }
+static retval_t alias_u64(const uint8_t *p) { return decode_varint_uint64(p); }
 
 // ---------------------------------------------------------------------------
 // Data sets
@@ -175,9 +182,18 @@ static int cmp_double(const void *a, const void *b) {
   return (x > y) - (x < y);
 }
 
+// Nearest-rank percentile of `n` ascending-sorted samples, p in (0, 1].
+static double percentile(const double *sorted, int n, double p) {
+  int idx = (int)ceil(p * n) - 1;
+  if (idx < 0)
+    idx = 0;
+  if (idx > n - 1)
+    idx = n - 1;
+  return sorted[idx];
+}
+
 static int bench_one(const dataset_spec_t *spec, const dataset_t *d,
-                     const char *decoder, decode_fn fn, int repeats,
-                     const char *tunables) {
+                     const char *decoder, decode_fn fn, int repeats) {
   double *t = malloc(sizeof *t * (size_t)repeats);
   if (!t) {
     perror("malloc");
@@ -195,11 +211,21 @@ static int bench_one(const dataset_spec_t *spec, const dataset_t *d,
       t[i - WARMUP] = t1 - t0;
   }
   qsort(t, (size_t)repeats, sizeof *t, cmp_double);
-  const double best = t[0], median = t[repeats / 2];
+  double sum = 0;
+  for (int i = 0; i < repeats; ++i)
+    sum += t[i];
+  const double mean = sum / repeats;
+  double ss = 0;
+  for (int i = 0; i < repeats; ++i)
+    ss += (t[i] - mean) * (t[i] - mean);
+  const double sd = repeats > 1 ? sqrt(ss / (repeats - 1)) : 0.0;
+  const double p95 = percentile(t, repeats, 0.95);
+  const double p99 = percentile(t, repeats, 0.99);
   const double n = (double)d->count;
-  printf("%-16s %-28s %-10s %-34s %8.3f %8.3f %9.1f %9.1f %s\n", build_label(),
-         tunables, spec->name, decoder, best / n, median / n, n / best * 1e3,
-         (double)d->bytes / best * 1e3, ok ? "ok" : "CHECKSUM-MISMATCH");
+  printf("%-16s %-10s %-42s %8.3f %8.3f %8.3f %8.3f %9.1f %9.1f %s\n",
+         build_label(), spec->name, decoder, mean / n, sd / n,
+         p95 / n, p99 / n, n / mean * 1e3, (double)d->bytes / mean * 1e3,
+         ok ? "ok" : "CHECKSUM-MISMATCH");
   free(t);
   return ok;
 }
@@ -210,7 +236,7 @@ static int bench_one(const dataset_spec_t *spec, const dataset_t *d,
 
 int main(int argc, char **argv) {
   size_t count = 1000000;
-  int repeats = 20;
+  int repeats = 100;
   int header = 0;
   int opt;
   while ((opt = getopt(argc, argv, "n:r:H")) != -1) {
@@ -234,52 +260,35 @@ int main(int argc, char **argv) {
     return 2;
   }
 
-  const char *tunables = getenv("GLIBC_TUNABLES");
-  if (!tunables || !*tunables)
-    tunables = "(unset)";
-
-  __builtin_cpu_init();
   fprintf(stderr,
-          "# build=%s GLIBC_TUNABLES=%s cpu: bmi=%d bmi2=%d | "
-          "decode_varint_uint32 -> %s, decode_varint_uint64 -> %s | "
-          "n=%zu repeats=%d\n",
-          build_label(), tunables, !!__builtin_cpu_supports("bmi"),
-          !!__builtin_cpu_supports("bmi2"),
-          resolved_name("decode_varint_uint32"),
-          resolved_name("decode_varint_uint64"), count, repeats);
+          "# build=%s | decode_varint_uint32 -> %s, decode_varint_uint64 -> %s"
+          " | n=%zu repeats=%d\n",
+          build_label(), ALIAS_U32, ALIAS_U64, count, repeats);
 
   if (header)
-    printf("%-16s %-28s %-10s %-34s %8s %8s %9s %9s %s\n", "build",
-           "GLIBC_TUNABLES", "dataset", "decoder", "ns(min)", "ns(med)",
+    printf("%-16s %-10s %-42s %8s %8s %8s %8s %9s %9s %s\n", "build",
+           "dataset", "decoder", "ns(mean)", "ns(sd)", "ns(p95)", "ns(p99)",
            "Mvar/s", "MB/s", "check");
 
-  const int has_bmi = __builtin_cpu_supports("bmi");
-  const int has_bmi2 = __builtin_cpu_supports("bmi2");
-
-  char label[64];
   int ok = 1;
   for (size_t s = 0; s < sizeof k_datasets / sizeof k_datasets[0]; ++s) {
     const dataset_spec_t *spec = &k_datasets[s];
     dataset_t d = build_dataset(spec, count);
 
-    // Public ifunc entry point, tagged with what it resolved to.
-    const char *pub = spec->u32 ? "decode_varint_uint32" : "decode_varint_uint64";
-    snprintf(label, sizeof label, "%s[%s]", spec->u32 ? "ifunc_u32" : "ifunc_u64",
-             resolved_name(pub));
-    ok &= bench_one(spec, &d, label,
-                    spec->u32 ? decode_varint_uint32 : decode_varint_uint64,
-                    repeats, tunables);
+    // Compile-time alias, tagged with the implementation it calls.
+    if (spec->u32)
+      ok &= bench_one(spec, &d, "decode_varint_uint32[" ALIAS_U32 "]",
+                      alias_u32, repeats);
+    else
+      ok &= bench_one(spec, &d, "decode_varint_uint64[" ALIAS_U64 "]",
+                      alias_u64, repeats);
 
-    // Every compiled-in variant that is valid for this data set and CPU.
+    // Every compiled-in variant that is valid for this data set.
     for (size_t v = 0; v < NVARIANTS; ++v) {
       const variant_t *var = &k_variants[v];
       if (var->u32 && !spec->u32)
         continue;
-      if (strstr(var->name, "bmi1") && !has_bmi)
-        continue;
-      if (strstr(var->name, "bmi2") && !has_bmi2)
-        continue;
-      ok &= bench_one(spec, &d, var->name, var->fn, repeats, tunables);
+      ok &= bench_one(spec, &d, var->name, var->fn, repeats);
     }
     free(d.buf);
   }

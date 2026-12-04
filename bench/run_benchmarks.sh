@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Builds the benchmark in each _C_VARINT_DISABLE_* configuration and runs
-# each build under several GLIBC_TUNABLES settings.
+# each build once. "default" uses the paths CMake detected for this CPU.
 #
 # Usage: bench/run_benchmarks.sh [-n count] [-r repeats] [-o outdir]
-#   defaults: -n 1000000 -r 20 -o build-bench
+#   defaults: -n 1000000 -r 100 -o build-bench
 set -euo pipefail
 
 count=1000000
-repeats=20
+repeats=100
 src=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 out="$src/build-bench"
 
@@ -25,12 +25,6 @@ builds=(
   "default:"
   "no-bmi2:-DC_VARINT_DISABLE_BMI2=ON"
   "no-bmi1:-DC_VARINT_DISABLE_BMI1=ON"
-)
-
-tunables=(
-  ""
-  "glibc.cpu.hwcaps=-BMI2"
-  "glibc.cpu.hwcaps=-BMI1,-BMI2"
 )
 
 # Pin to one CPU, if possible, to reduce noise.
@@ -57,17 +51,10 @@ done
 first=1
 for b in "${builds[@]}"; do
   name=${b%%:*}
-  for t in "${tunables[@]}"; do
-    hdr=()
-    if [[ $first == 1 ]]; then hdr=(-H); first=0; fi
-    if [[ -n $t ]]; then
-      env GLIBC_TUNABLES="$t" "${pin[@]}" "$out/$name/bench/bench_c_varint" \
-        -n "$count" -r "$repeats" "${hdr[@]}"
-    else
-      env -u GLIBC_TUNABLES "${pin[@]}" "$out/$name/bench/bench_c_varint" \
-        -n "$count" -r "$repeats" "${hdr[@]}"
-    fi
-  done
+  hdr=()
+  if [[ $first == 1 ]]; then hdr=(-H); first=0; fi
+  "${pin[@]}" "$out/$name/bench/bench_c_varint" \
+    -n "$count" -r "$repeats" "${hdr[@]}"
 done 2>&1 | tee "$results"
 
 echo "results written to $results" >&2

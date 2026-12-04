@@ -22,23 +22,70 @@ option(BUILD_SHARED_LIBS "Build c_varint as a shared library instead of static" 
 option(C_VARINT_BUILD_TESTS "Build the c_varint test suite" ${C_VARINT_IS_TOP_LEVEL})
 option(C_VARINT_INSTALL "Generate install rules for c_varint" ${C_VARINT_IS_TOP_LEVEL})
 option(C_VARINT_BUILD_BENCHMARKS "Build the c_varint benchmarks" OFF)
-# Compile out an instruction-set path. The ifunc resolvers fall back to the
-# next implementation (BMI1+BMI2 -> BMI1 -> portable loop).
-option(C_VARINT_DISABLE_BMI1 "Compile out BMI1 decoders (also removes BMI1+BMI2)" OFF)
-option(C_VARINT_DISABLE_BMI2 "Compile out BMI2 (pext) implementations" OFF)
 
 # ---------------------------------------------------------------------------
-# Platform check: the library dispatches via GNU ifunc + __builtin_cpu_supports
+# Platform check: the BMI paths use __attribute__((target)) and <immintrin.h>
 # ---------------------------------------------------------------------------
 if(NOT CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
-  message(FATAL_ERROR "c_varint requires GCC or Clang (uses GNU ifunc), got ${CMAKE_C_COMPILER_ID}")
+  message(FATAL_ERROR "c_varint requires GCC or Clang, got ${CMAKE_C_COMPILER_ID}")
 endif()
 if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
   message(FATAL_ERROR "c_varint requires an x86-64 target, got ${CMAKE_SYSTEM_PROCESSOR}")
 endif()
-if(APPLE OR WIN32)
-  message(FATAL_ERROR "c_varint requires an ELF platform with ifunc support (e.g. Linux)")
+
+# ---------------------------------------------------------------------------
+# CPU detection
+#
+# Implementations are selected at compile time. Each instruction-set path is
+# compiled in only if the build host's CPU supports it; the matching
+# C_VARINT_DISABLE_* option defaults accordingly and can be overridden. When
+# the probe cannot run (e.g. cross-compiling) the path is disabled.
+# ---------------------------------------------------------------------------
+include(CheckCSourceRuns)
+
+function(c_varint_detect_cpu_feature feature result_var)
+  check_c_source_runs("
+    int main(void) {
+      __builtin_cpu_init();
+      return __builtin_cpu_supports(\"${feature}\") ? 0 : 1;
+    }" ${result_var})
+endfunction()
+
+c_varint_detect_cpu_feature(bmi  C_VARINT_CPU_HAS_BMI1)
+c_varint_detect_cpu_feature(bmi2 C_VARINT_CPU_HAS_BMI2)
+
+if(C_VARINT_CPU_HAS_BMI1)
+  set(_c_varint_no_bmi1 OFF)
+else()
+  set(_c_varint_no_bmi1 ON)
 endif()
+if(C_VARINT_CPU_HAS_BMI2)
+  set(_c_varint_no_bmi2 OFF)
+else()
+  set(_c_varint_no_bmi2 ON)
+endif()
+
+option(C_VARINT_DISABLE_BMI1 "Compile out BMI1 decoders (also removes BMI1+BMI2); default: auto-detected" ${_c_varint_no_bmi1})
+option(C_VARINT_DISABLE_BMI2 "Compile out BMI2 (pext) implementations; default: auto-detected" ${_c_varint_no_bmi2})
+
+if(NOT C_VARINT_DISABLE_BMI1 AND NOT C_VARINT_CPU_HAS_BMI1)
+  message(WARNING "c_varint: BMI1 path enabled but the build host CPU lacks BMI1; "
+                  "calling the *_bmi1* functions on this machine will fault")
+endif()
+if(NOT C_VARINT_DISABLE_BMI2 AND NOT C_VARINT_CPU_HAS_BMI2)
+  message(WARNING "c_varint: BMI2 path enabled but the build host CPU lacks BMI2; "
+                  "calling the *_bmi2* functions on this machine will fault")
+endif()
+
+# Variables read by #cmakedefine in c_varint_config.h.in.
+set(_C_VARINT_DISABLE_BMI1 ${C_VARINT_DISABLE_BMI1})
+set(_C_VARINT_DISABLE_BMI2 ${C_VARINT_DISABLE_BMI2})
+message(STATUS "c_varint: CPU has bmi1=${C_VARINT_CPU_HAS_BMI1} bmi2=${C_VARINT_CPU_HAS_BMI2}; "
+               "C_VARINT_DISABLE_BMI1=${C_VARINT_DISABLE_BMI1} C_VARINT_DISABLE_BMI2=${C_VARINT_DISABLE_BMI2}")
+
+configure_file(
+  ${CMAKE_CURRENT_SOURCE_DIR}/cmake/c_varint_config.h.in
+  ${CMAKE_CURRENT_BINARY_DIR}/include/c_varint_config.h)
 
 include(GNUInstallDirs)
 
@@ -51,24 +98,18 @@ add_library(c_varint::c_varint ALIAS c_varint)
 target_include_directories(c_varint
   PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 
 target_compile_features(c_varint PUBLIC c_std_23)
-
-# PUBLIC so that consumers (tests, benchmarks) see the same configuration as
-# the library they link against.
-if(C_VARINT_DISABLE_BMI1)
-  target_compile_definitions(c_varint PUBLIC _C_VARINT_DISABLE_BMI1)
-endif()
-if(C_VARINT_DISABLE_BMI2)
-  target_compile_definitions(c_varint PUBLIC _C_VARINT_DISABLE_BMI2)
-endif()
 
 set_target_properties(c_varint PROPERTIES
   POSITION_INDEPENDENT_CODE ON
   VERSION ${PROJECT_VERSION}
   SOVERSION ${PROJECT_VERSION_MAJOR}
-  PUBLIC_HEADER c_varint.h)
+  # c_varint_config.h carries this build's _C_VARINT_DISABLE_* macros, so
+  # installed consumers see the same configuration as the library.
+  PUBLIC_HEADER "c_varint.h;${CMAKE_CURRENT_BINARY_DIR}/include/c_varint_config.h")
 
 if(C_VARINT_IS_TOP_LEVEL)
   target_compile_options(c_varint PRIVATE -Wall -Wextra -Wpedantic)

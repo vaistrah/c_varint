@@ -35,13 +35,6 @@ static int g_checks = 0;
     }                                                                          \
   } while (0)
 
-// ---------------------------------------------------------------------------
-// Internal implementation variants (exported but not in the public header)
-// ---------------------------------------------------------------------------
-#ifdef C_VARINT_TEST_INTERNALS
-#include "c_varint_internal.h"
-#endif
-
 typedef retval_t (*decode_fn)(const uint8_t *);
 
 // ---------------------------------------------------------------------------
@@ -164,14 +157,25 @@ static void test_raw_bytes(void) {
   for (int i = 0; i < 10000; ++i) {
     const uint64_t a = xorshift64(&seed);
     const uint64_t b = xorshift64(&seed) & 0x1ff; // only 9 bits are consumed
-    CHECK_EQ_U("raw_bytes_to_u64", raw_bytes_to_u64(a, b),
-               ref_raw_bytes_to_u64(a, b));
-    CHECK_EQ_U("raw_bytes_to_u32", raw_bytes_to_u32(a),
-               ref_raw_bytes_to_u32(a));
-#ifdef C_VARINT_TEST_INTERNALS
-    CHECK_EQ_U("gather7_swar", gather7_swar(a), ref_raw_bytes_to_u64(a, 0));
+    const uint64_t want64 = ref_raw_bytes_to_u64(a, b);
+    const uint32_t want32 = ref_raw_bytes_to_u32(a);
+    CHECK_EQ_U("raw_bytes_to_u64", raw_bytes_to_u64(a, b), want64);
+    CHECK_EQ_U("raw_bytes_to_u32", raw_bytes_to_u32(a), want32);
+    CHECK_EQ_U("raw_bytes_to_u64_bitwise_v1", raw_bytes_to_u64_bitwise_v1(a, b),
+               want64);
+    CHECK_EQ_U("raw_bytes_to_u64_bitwise_v1 b=0",
+               raw_bytes_to_u64_bitwise_v1(a, 0), ref_raw_bytes_to_u64(a, 0));
+    CHECK_EQ_U("raw_bytes_to_u32_bitwise_v1", raw_bytes_to_u32_bitwise_v1(a),
+               want32);
+#if defined(_C_VARINT_HAVE_BMI2)
+    CHECK_EQ_U("raw_bytes_to_u64_bmi2_v1", raw_bytes_to_u64_bmi2_v1(a, b),
+               want64);
+    CHECK_EQ_U("raw_bytes_to_u32_bmi2_v1", raw_bytes_to_u32_bmi2_v1(a), want32);
 #endif
   }
+#if !defined(_C_VARINT_HAVE_BMI2)
+  printf("skipping bmi2 raw_bytes variants: disabled at build time\n");
+#endif
 }
 
 static void check_decoder_u32(const char *name, decode_fn fn,
@@ -220,7 +224,6 @@ static void test_decode(void) {
   check_decoder_u64_garbage_tail("decode_varint_uint64 tail",
                                  decode_varint_uint64, values, n);
 
-#ifdef C_VARINT_TEST_INTERNALS
   check_decoder_u64("loop_v1", decode_varint_loop_v1, values, n);
   check_decoder_u64("loop_v2", decode_varint_loop_v2, values, n);
   check_decoder_u64_garbage_tail("loop_v1 tail", decode_varint_loop_v1, values,
@@ -228,54 +231,35 @@ static void test_decode(void) {
   check_decoder_u64_garbage_tail("loop_v2 tail", decode_varint_loop_v2, values,
                                  n);
 
-  __builtin_cpu_init();
-  const int has_bmi = __builtin_cpu_supports("bmi");
-  const int has_bmi2 = __builtin_cpu_supports("bmi2");
-
 #if defined(_C_VARINT_HAVE_BMI1)
-  if (has_bmi) {
-    check_decoder_u32("uint32_bmi1_v1", decode_varint_uint32_bmi1_v1, values,
-                      n);
-    check_decoder_u64("uint64_bmi1_v1", decode_varint_uint64_bmi1_v1, values,
-                      n);
-    check_decoder_u64_garbage_tail("uint64_bmi1_v1 tail",
-                                   decode_varint_uint64_bmi1_v1, values, n);
+  check_decoder_u32("uint32_bmi1_v1", decode_varint_uint32_bmi1_v1, values, n);
+  check_decoder_u64("uint64_bmi1_v1", decode_varint_uint64_bmi1_v1, values, n);
+  check_decoder_u64_garbage_tail("uint64_bmi1_v1 tail",
+                                 decode_varint_uint64_bmi1_v1, values, n);
 
-    uint8_t buf[BUF_SIZE];
-    for (size_t i = 0; i < n; ++i) {
-      if (values[i] > UINT32_MAX)
-        continue;
-      const unsigned len = ref_encode(values[i], buf);
-      CHECK_EQ_U("bytecnt_uint32_bmi1_v1", bytecnt_uint32_bmi1_v1(buf), len);
-    }
-  } else {
-    printf("skipping bmi1 variants: CPU lacks BMI1\n");
+  uint8_t buf[BUF_SIZE];
+  for (size_t i = 0; i < n; ++i) {
+    if (values[i] > UINT32_MAX)
+      continue;
+    const unsigned len = ref_encode(values[i], buf);
+    CHECK_EQ_U("bytecnt_uint32_bmi1_v1", bytecnt_uint32_bmi1_v1(buf), len);
   }
 #else
-  (void)has_bmi;
-  printf("skipping bmi1 variants: disabled by _C_VARINT_DISABLE_BMI1\n");
+  printf("skipping bmi1 variants: disabled at build time\n");
 #endif
 
 #if defined(_C_VARINT_HAVE_BMI1_BMI2)
-  if (has_bmi && has_bmi2) {
-    check_decoder_u32("uint32_bmi1_bmi2_v1", decode_varint_uint32_bmi1_bmi2_v1,
-                      values, n);
-    check_decoder_u64("uint64_bmi1_bmi2_v1", decode_varint_uint64_bmi1_bmi2_v1,
-                      values, n);
-    check_decoder_u64_garbage_tail("uint64_bmi1_bmi2_v1 tail",
-                                   decode_varint_uint64_bmi1_bmi2_v1, values,
-                                   n);
-  } else {
-    printf("skipping bmi1+bmi2 variants: CPU lacks BMI1/BMI2\n");
-  }
+  check_decoder_u32("uint32_bmi1_bmi2_v1", decode_varint_uint32_bmi1_bmi2_v1,
+                    values, n);
+  check_decoder_u64("uint64_bmi1_bmi2_v1", decode_varint_uint64_bmi1_bmi2_v1,
+                    values, n);
+  check_decoder_u64_garbage_tail("uint64_bmi1_bmi2_v1 tail",
+                                 decode_varint_uint64_bmi1_bmi2_v1, values, n);
 #else
-  (void)has_bmi2;
-  printf("skipping bmi1+bmi2 variants: disabled by _C_VARINT_DISABLE_BMI*\n");
-#endif
+  printf("skipping bmi1+bmi2 variants: disabled at build time\n");
 #endif
 }
 
-#ifdef C_VARINT_TEST_INTERNALS
 static void test_encode(void) {
   uint64_t values[NVALUES];
   const size_t n = build_u64_values(values, NVALUES);
@@ -295,15 +279,12 @@ static void test_encode(void) {
     CHECK_EQ_U("encode/decode roundtrip", r.length, want_len);
   }
 }
-#endif
 
 int main(void) {
   test_zigzag();
   test_raw_bytes();
   test_decode();
-#ifdef C_VARINT_TEST_INTERNALS
   test_encode();
-#endif
 
   if (g_failures) {
     fprintf(stderr, "FAILED: %d of %d checks\n", g_failures, g_checks);
