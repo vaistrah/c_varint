@@ -11,10 +11,22 @@
 // excluded): mean, sample std-dev, and nearest-rank p95/p99. Throughput
 // columns use the mean pass time.
 //
-// Usage: bench_c_varint [-n count] [-r repeats]   (defaults: 1000000, 100)
+// The process pins itself to one CPU before building the data sets: by default
+// the highest-numbered CPU it is allowed to run on (CPU 0 usually takes the
+// most interrupts). -c picks the CPU; -c none disables pinning. Linux only.
+//
+// Usage: bench_c_varint [-n count] [-r repeats] [-c cpu|none]
+//        (defaults: 1000000, 100, highest allowed CPU)
+
+#define _GNU_SOURCE
 
 #include "c_varint.h"
 
+#ifdef __linux__
+#include <sched.h>
+#endif
+
+#include <errno.h>
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
@@ -229,14 +241,62 @@ static int bench_one(const dataset_spec_t *spec, const dataset_t *d,
 }
 
 // ---------------------------------------------------------------------------
+// CPU pinning
+// ---------------------------------------------------------------------------
+
+// Pins the process to CPU `want`, or to the highest-numbered allowed CPU when
+// want < 0. Returns the CPU pinned to, or -1 when pinning is unsupported.
+// Exits on an invalid CPU or a failed affinity call.
+static int pin_cpu(int want) {
+#ifdef __linux__
+  cpu_set_t allowed;
+  CPU_ZERO(&allowed);
+  if (sched_getaffinity(0, sizeof allowed, &allowed) != 0) {
+    fprintf(stderr, "sched_getaffinity: %s\n", strerror(errno));
+    exit(2);
+  }
+  int cpu = want;
+  if (cpu < 0) {
+    for (int c = CPU_SETSIZE - 1; c >= 0; --c) {
+      if (CPU_ISSET(c, &allowed)) {
+        cpu = c;
+        break;
+      }
+    }
+  } else if (cpu >= CPU_SETSIZE || !CPU_ISSET(cpu, &allowed)) {
+    fprintf(stderr, "CPU %d is not in this process's allowed CPU set\n", cpu);
+    exit(2);
+  }
+  if (cpu < 0) {
+    fprintf(stderr, "no allowed CPU found\n");
+    exit(2);
+  }
+  cpu_set_t one;
+  CPU_ZERO(&one);
+  CPU_SET(cpu, &one);
+  if (sched_setaffinity(0, sizeof one, &one) != 0) {
+    fprintf(stderr, "sched_setaffinity(%d): %s\n", cpu, strerror(errno));
+    exit(2);
+  }
+  return cpu;
+#else
+  (void)want;
+  fprintf(stderr, "warning: CPU pinning is not supported on this platform\n");
+  return -1;
+#endif
+}
+
+// ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
 
 int main(int argc, char **argv) {
   size_t count = 1000000;
   int repeats = 100;
+  int want_cpu = -1; // -1: highest allowed CPU
+  int pin = 1;
   int opt;
-  while ((opt = getopt(argc, argv, "n:r:")) != -1) {
+  while ((opt = getopt(argc, argv, "n:r:c:")) != -1) {
     switch (opt) {
     case 'n':
       count = strtoull(optarg, NULL, 10);
@@ -244,8 +304,26 @@ int main(int argc, char **argv) {
     case 'r':
       repeats = atoi(optarg);
       break;
+    case 'c': {
+      if (strcmp(optarg, "none") == 0) {
+        pin = 0;
+        break;
+      }
+      char *end;
+      errno = 0;
+      long v = strtol(optarg, &end, 10);
+      if (errno != 0 || *end != '\0' || end == optarg || v < 0 ||
+          v > INT32_MAX) {
+        fprintf(stderr, "-c expects a CPU number or 'none', got '%s'\n",
+                optarg);
+        return 2;
+      }
+      want_cpu = (int)v;
+      break;
+    }
     default:
-      fprintf(stderr, "usage: %s [-n count] [-r repeats]\n", argv[0]);
+      fprintf(stderr, "usage: %s [-n count] [-r repeats] [-c cpu|none]\n",
+              argv[0]);
       return 2;
     }
   }
@@ -254,10 +332,17 @@ int main(int argc, char **argv) {
     return 2;
   }
 
+  // Pin before building the data sets, so their pages are first touched on
+  // the benchmark CPU's NUMA node.
+  int cpu = pin ? pin_cpu(want_cpu) : -1;
+  char cpu_label[16] = "none";
+  if (cpu >= 0)
+    snprintf(cpu_label, sizeof cpu_label, "%d", cpu);
+
   fprintf(stderr,
           "# build=%s | decode_varint_uint32 -> %s, decode_varint_uint64 -> %s"
-          " | n=%zu repeats=%d\n",
-          build_label(), ALIAS_U32, ALIAS_U64, count, repeats);
+          " | n=%zu repeats=%d cpu=%s\n",
+          build_label(), ALIAS_U32, ALIAS_U64, count, repeats, cpu_label);
 
   static const char *const header_fmt =
       "%-10s %-42s %8s %8s %8s %8s %9s %9s %s\n";

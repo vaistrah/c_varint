@@ -93,11 +93,14 @@ runs on. A future ISA path (e.g. AVX2) will get its own
 ```sh
 bench/run_benchmarks.sh            # 1,000,000 varints, 100 timed passes each
 bench/run_benchmarks.sh -n 100000 -r 5
+bench/run_benchmarks.sh -c 3       # pin to CPU 3
 ```
 
 The script builds one Release configuration under `build-bench/` with every
-implementation the CPU supports (CMake's auto-detection) and runs it once,
-pinned to one CPU with `taskset` when that is available. Since every
+implementation the CPU supports (CMake's auto-detection) and runs it once.
+The benchmark pins itself to one CPU (Linux only): by default the
+highest-numbered CPU it may run on, or the one given with `-c N`; `-c none`
+turns pinning off. The CPU used is printed in the header on stderr. Since every
 compiled-in implementation is timed directly, there is no need for separate
 `C_VARINT_DISABLE_*` builds. The tables (one per data set) go to stdout and to
 `build-bench/results.txt`.
@@ -123,7 +126,7 @@ To run one build by hand:
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DC_VARINT_BUILD_BENCHMARKS=ON
 cmake --build build
-build/bench/bench_c_varint -n 1000000 -r 100
+build/bench/bench_c_varint -n 1000000 -r 100   # add -c N to choose the CPU
 ```
 
 ## Install
