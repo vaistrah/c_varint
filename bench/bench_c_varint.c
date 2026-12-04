@@ -5,15 +5,13 @@
 // each result's .length (as a real parser would). Every pass is checked
 // against the expected checksum.
 //
-// Output: one whitespace-separated row per (data set, decoder). The first
-// column is the build configuration (_C_VARINT_DISABLE_* macros), so rows
-// from several builds can be combined.
+// Output: one table per data set, one whitespace-separated row per decoder.
+// The build configuration (_C_VARINT_DISABLE_* macros) is printed to stderr.
 // Timing columns are ns per varint over the timed passes (warm-up passes
 // excluded): mean, sample std-dev, and nearest-rank p95/p99. Throughput
 // columns use the mean pass time.
 //
-// Usage: bench_c_varint [-n count] [-r repeats] [-H]   (defaults: 1000000, 100)
-//   -H  print the column header row first
+// Usage: bench_c_varint [-n count] [-r repeats]   (defaults: 1000000, 100)
 
 #include "c_varint.h"
 
@@ -222,8 +220,8 @@ static int bench_one(const dataset_spec_t *spec, const dataset_t *d,
   const double p95 = percentile(t, repeats, 0.95);
   const double p99 = percentile(t, repeats, 0.99);
   const double n = (double)d->count;
-  printf("%-16s %-10s %-42s %8.3f %8.3f %8.3f %8.3f %9.1f %9.1f %s\n",
-         build_label(), spec->name, decoder, mean / n, sd / n,
+  printf("%-10s %-42s %8.3f %8.3f %8.3f %8.3f %9.1f %9.1f %s\n",
+         spec->name, decoder, mean / n, sd / n,
          p95 / n, p99 / n, n / mean * 1e3, (double)d->bytes / mean * 1e3,
          ok ? "ok" : "CHECKSUM-MISMATCH");
   free(t);
@@ -237,9 +235,8 @@ static int bench_one(const dataset_spec_t *spec, const dataset_t *d,
 int main(int argc, char **argv) {
   size_t count = 1000000;
   int repeats = 100;
-  int header = 0;
   int opt;
-  while ((opt = getopt(argc, argv, "n:r:H")) != -1) {
+  while ((opt = getopt(argc, argv, "n:r:")) != -1) {
     switch (opt) {
     case 'n':
       count = strtoull(optarg, NULL, 10);
@@ -247,11 +244,8 @@ int main(int argc, char **argv) {
     case 'r':
       repeats = atoi(optarg);
       break;
-    case 'H':
-      header = 1;
-      break;
     default:
-      fprintf(stderr, "usage: %s [-n count] [-r repeats] [-H]\n", argv[0]);
+      fprintf(stderr, "usage: %s [-n count] [-r repeats]\n", argv[0]);
       return 2;
     }
   }
@@ -265,15 +259,18 @@ int main(int argc, char **argv) {
           " | n=%zu repeats=%d\n",
           build_label(), ALIAS_U32, ALIAS_U64, count, repeats);
 
-  if (header)
-    printf("%-16s %-10s %-42s %8s %8s %8s %8s %9s %9s %s\n", "build",
-           "dataset", "decoder", "ns(mean)", "ns(sd)", "ns(p95)", "ns(p99)",
-           "Mvar/s", "MB/s", "check");
+  static const char *const header_fmt =
+      "%-10s %-42s %8s %8s %8s %8s %9s %9s %s\n";
 
   int ok = 1;
   for (size_t s = 0; s < sizeof k_datasets / sizeof k_datasets[0]; ++s) {
     const dataset_spec_t *spec = &k_datasets[s];
     dataset_t d = build_dataset(spec, count);
+
+    if (s > 0)
+      printf("\n");
+    printf(header_fmt, "dataset", "decoder", "ns(mean)", "ns(sd)", "ns(p95)",
+           "ns(p99)", "Mvar/s", "MB/s", "check");
 
     // Compile-time alias, tagged with the implementation it calls.
     if (spec->u32)

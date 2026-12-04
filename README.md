@@ -95,10 +95,12 @@ bench/run_benchmarks.sh            # 1,000,000 varints, 100 timed passes each
 bench/run_benchmarks.sh -n 100000 -r 5
 ```
 
-The script builds three configurations under `build-bench/`: `default` (the
-paths CMake detected), `no-bmi2` and `no-bmi1`. It runs each one once,
-pinned to one CPU with `taskset` when that is available. The combined table goes to
-stdout and to `build-bench/results.txt`.
+The script builds one Release configuration under `build-bench/` with every
+implementation the CPU supports (CMake's auto-detection) and runs it once,
+pinned to one CPU with `taskset` when that is available. Since every
+compiled-in implementation is timed directly, there is no need for separate
+`C_VARINT_DISABLE_*` builds. The tables (one per data set) go to stdout and to
+`build-bench/results.txt`.
 
 Each run encodes the varints into one buffer and decodes it front to back,
 moving forward by each result's `length`. It times the `decode_varint_uint32/64`
@@ -121,7 +123,7 @@ To run one build by hand:
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DC_VARINT_BUILD_BENCHMARKS=ON
 cmake --build build
-build/bench/bench_c_varint -H -n 1000000 -r 100
+build/bench/bench_c_varint -n 1000000 -r 100
 ```
 
 ## Install
