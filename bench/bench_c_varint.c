@@ -44,16 +44,26 @@ enum { WARMUP = 3 };
 // Build configuration
 // ---------------------------------------------------------------------------
 
-static const char *build_label(void) {
-#if defined(_C_VARINT_DISABLE_BMI1) && defined(_C_VARINT_DISABLE_BMI2)
-  return "no-bmi1,no-bmi2";
-#elif defined(_C_VARINT_DISABLE_BMI1)
-  return "no-bmi1";
-#elif defined(_C_VARINT_DISABLE_BMI2)
-  return "no-bmi2";
+#if defined(_C_VARINT_DISABLE_BMI1)
+#define LABEL_BMI1 ",no-bmi1"
 #else
-  return "default";
+#define LABEL_BMI1 ""
 #endif
+#if defined(_C_VARINT_DISABLE_BMI2)
+#define LABEL_BMI2 ",no-bmi2"
+#else
+#define LABEL_BMI2 ""
+#endif
+#if defined(_C_VARINT_DISABLE_SSSE3)
+#define LABEL_SSSE3 ",no-ssse3"
+#else
+#define LABEL_SSSE3 ""
+#endif
+
+static const char *build_label(void) {
+  // e.g. "no-bmi2,no-ssse3"; "default" when nothing is disabled.
+  static const char label[] = LABEL_BMI1 LABEL_BMI2 LABEL_SSSE3;
+  return label[0] ? label + 1 : "default";
 }
 
 typedef struct {
@@ -72,6 +82,9 @@ static const variant_t k_variants[] = {
 #if defined(_C_VARINT_HAVE_BMI1_BMI2)
     {"uint32_bmi1_bmi2_v1", decode_varint_uint32_bmi1_bmi2_v1, 1},
     {"uint64_bmi1_bmi2_v1", decode_varint_uint64_bmi1_bmi2_v1, 0},
+#endif
+#if defined(_C_VARINT_HAVE_SSSE3_BMI1)
+    {"uint32_ssse3_bmi1_v1", decode_varint_uint32_ssse3_bmi1_v1, 1},
 #endif
 };
 enum { NVARIANTS = sizeof k_variants / sizeof k_variants[0] };

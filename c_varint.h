@@ -9,6 +9,8 @@
 //
 //   decode_varint_uint{32,64}_bmi1_bmi2_v1   BMI1 + BMI2 (tzcnt + pext)
 //   decode_varint_uint{32,64}_bmi1_v1        BMI1 (tzcnt + bitwise gather)
+//   decode_varint_uint32_ssse3_bmi1_v1       SSSE3 + BMI1 (pshufb/pmaddubsw
+//                                            + tzcnt)
 //   decode_varint_loop_v{1,2}                portable loop
 //
 // An instruction-set path is compiled out by a macro, which also removes its
@@ -16,7 +18,9 @@
 //
 //   _C_VARINT_DISABLE_BMI2  removes every BMI2 (pext) implementation.
 //   _C_VARINT_DISABLE_BMI1  removes every BMI1 (tzcnt) implementation, and
-//                           so also BMI1 + BMI2, which needs tzcnt.
+//                           so also BMI1 + BMI2 and SSSE3 + BMI1, which
+//                           need tzcnt.
+//   _C_VARINT_DISABLE_SSSE3 removes every SSSE3 implementation.
 //
 // The CMake build sets these from the build host's CPU and records them in
 // the generated c_varint_config.h. Without CMake, pass them with -D. The
@@ -43,8 +47,14 @@
 #if !defined(_C_VARINT_DISABLE_BMI2)
 #define _C_VARINT_HAVE_BMI2 1
 #endif
+#if !defined(_C_VARINT_DISABLE_SSSE3)
+#define _C_VARINT_HAVE_SSSE3 1
+#endif
 #if defined(_C_VARINT_HAVE_BMI1) && defined(_C_VARINT_HAVE_BMI2)
 #define _C_VARINT_HAVE_BMI1_BMI2 1
+#endif
+#if defined(_C_VARINT_HAVE_SSSE3) && defined(_C_VARINT_HAVE_BMI1)
+#define _C_VARINT_HAVE_SSSE3_BMI1 1
 #endif
 
 #ifdef __cplusplus
@@ -109,6 +119,14 @@ retval_t decode_varint_uint64_bmi1_v1(const uint8_t *buffer);
 retval_t decode_varint_uint32_bmi1_bmi2_v1(const uint8_t *buffer);
 // Always reads 16 bytes from buffer.
 retval_t decode_varint_uint64_bmi1_bmi2_v1(const uint8_t *buffer);
+#endif
+
+// ---------------------------------------------------------------------------
+// SSSE3 + BMI1 implementations
+// ---------------------------------------------------------------------------
+#if defined(_C_VARINT_HAVE_SSSE3_BMI1)
+// Always reads 16 bytes from buffer.
+retval_t decode_varint_uint32_ssse3_bmi1_v1(const uint8_t *buffer);
 #endif
 
 // ---------------------------------------------------------------------------

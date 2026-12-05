@@ -202,6 +202,21 @@ static void check_decoder_u64(const char *name, decode_fn fn,
   }
 }
 
+static void check_decoder_u32_garbage_tail(const char *name, decode_fn fn,
+                                           const uint64_t *values, size_t n) {
+  // Bytes after the varint must not affect the result.
+  uint8_t buf[BUF_SIZE];
+  for (size_t i = 0; i < n; ++i) {
+    if (values[i] > UINT32_MAX)
+      continue;
+    const unsigned len = ref_encode(values[i], buf);
+    memset(buf + len, 0xff, BUF_SIZE - len);
+    const retval_t r = fn(buf);
+    CHECK_EQ_U(name, r.value, values[i]);
+    CHECK_EQ_U(name, r.length, len);
+  }
+}
+
 static void check_decoder_u64_garbage_tail(const char *name, decode_fn fn,
                                            const uint64_t *values, size_t n) {
   // Bytes after the varint must not affect the result.
@@ -257,6 +272,15 @@ static void test_decode(void) {
                                  decode_varint_uint64_bmi1_bmi2_v1, values, n);
 #else
   printf("skipping bmi1+bmi2 variants: disabled at build time\n");
+#endif
+
+#if defined(_C_VARINT_HAVE_SSSE3_BMI1)
+  check_decoder_u32("uint32_ssse3_bmi1_v1", decode_varint_uint32_ssse3_bmi1_v1,
+                    values, n);
+  check_decoder_u32_garbage_tail("uint32_ssse3_bmi1_v1 tail",
+                                 decode_varint_uint32_ssse3_bmi1_v1, values, n);
+#else
+  printf("skipping ssse3+bmi1 variants: disabled at build time\n");
 #endif
 }
 

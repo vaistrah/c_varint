@@ -7,3 +7,4 @@
 
 #cmakedefine _C_VARINT_DISABLE_BMI1
 #cmakedefine _C_VARINT_DISABLE_BMI2
+#cmakedefine _C_VARINT_DISABLE_SSSE3

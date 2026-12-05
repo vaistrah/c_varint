@@ -2,8 +2,8 @@
 
 Fast varint (LEB128 / protobuf-style) and zigzag encoding/decoding in C.
 Implementations are selected at compile time: CMake detects the build host's
-CPU features and compiles in the BMI1+BMI2, BMI1 and portable-loop decoders
-it supports. Each one is callable by name, and you pick the one that fits.
+CPU features and compiles in the BMI1+BMI2, BMI1, SSSE3+BMI1 and
+portable-loop decoders it supports. Each one is callable by name, and you pick the one that fits.
 
 This is inspired by: https://github.com/as-com/varint-simd
 
@@ -29,7 +29,8 @@ cmake --build build
 | `C_VARINT_INSTALL`     | `ON` (top-level project) | Generates install rules                       |
 | `C_VARINT_BUILD_BENCHMARKS` | `OFF`               | Builds `bench/bench_c_varint`                 |
 | `C_VARINT_DISABLE_BMI2` | auto: `ON` if the CPU lacks BMI2 | Defines `_C_VARINT_DISABLE_BMI2`: removes the BMI2 (`pext`) code |
-| `C_VARINT_DISABLE_BMI1` | auto: `ON` if the CPU lacks BMI1 | Defines `_C_VARINT_DISABLE_BMI1`: removes the BMI1 code, and with it BMI1+BMI2 |
+| `C_VARINT_DISABLE_BMI1` | auto: `ON` if the CPU lacks BMI1 | Defines `_C_VARINT_DISABLE_BMI1`: removes the BMI1 code, and with it BMI1+BMI2 and SSSE3+BMI1 |
+| `C_VARINT_DISABLE_SSSE3` | auto: `ON` if the CPU lacks SSSE3 | Defines `_C_VARINT_DISABLE_SSSE3`: removes the SSSE3 (`pshufb`) code |
 
 When c_varint is pulled in with `add_subdirectory` or `FetchContent`, tests
 and install rules are off by default.
@@ -55,20 +56,21 @@ build. Paths removed by `_C_VARINT_DISABLE_*` are reported as skipped.
 There is no runtime dispatch. When you configure the project, CMake runs a
 small probe (`__builtin_cpu_supports`) on the build host and sets the
 `C_VARINT_DISABLE_*` options' defaults from it: a path the CPU lacks is
-compiled out. The probe cannot run when cross-compiling, so then both paths
-are off by default. Either option can be set explicitly; enabling a path the
+compiled out. The probe cannot run when cross-compiling, so then all ISA
+paths are off by default. Any option can be set explicitly; enabling a path the
 build host lacks only prints a warning, because the library may be meant for
 another machine.
 
 The result is written to a generated `c_varint_config.h` (as
-`_C_VARINT_DISABLE_BMI1` / `_C_VARINT_DISABLE_BMI2`), which `c_varint.h`
+`_C_VARINT_DISABLE_BMI1` / `_C_VARINT_DISABLE_BMI2` /
+`_C_VARINT_DISABLE_SSSE3`), which `c_varint.h`
 includes and which is installed next to it. Code that uses the library
 therefore sees the same configuration. Without CMake, pass the macros with
 `-D` when you compile the library and your code.
 
 `c_varint.h` declares only the implementations that were compiled in, and
-defines `_C_VARINT_HAVE_BMI1`, `_C_VARINT_HAVE_BMI2` and
-`_C_VARINT_HAVE_BMI1_BMI2` to match:
+defines `_C_VARINT_HAVE_BMI1`, `_C_VARINT_HAVE_BMI2`, `_C_VARINT_HAVE_SSSE3`,
+`_C_VARINT_HAVE_BMI1_BMI2` and `_C_VARINT_HAVE_SSSE3_BMI1` to match:
 
 | Function                                    | Needs        | Reads        |
 |---------------------------------------------|--------------|--------------|
@@ -76,14 +78,15 @@ defines `_C_VARINT_HAVE_BMI1`, `_C_VARINT_HAVE_BMI2` and
 | `decode_varint_uint64_bmi1_bmi2_v1`         | BMI1 + BMI2  | 16 bytes     |
 | `decode_varint_uint32_bmi1_v1`              | BMI1         | 8 bytes      |
 | `decode_varint_uint64_bmi1_v1`              | BMI1         | 16 bytes     |
+| `decode_varint_uint32_ssse3_bmi1_v1`        | SSSE3 + BMI1 | 16 bytes     |
 | `decode_varint_loop_v1`, `_loop_v2`         | –            | ≤ 10 bytes   |
 | `raw_bytes_to_u32_bmi2_v1`, `_u64_bmi2_v1`  | BMI2         | –            |
 | `raw_bytes_to_u32_bitwise_v1`, `_u64_bitwise_v1` | –       | –            |
 
 `decode_varint_uint32`, `decode_varint_uint64`, `raw_bytes_to_u32` and
 `raw_bytes_to_u64` are `static inline` aliases for the best implementation
-compiled in (BMI1+BMI2, then BMI1, then the loop). Calling a BMI function on
-a CPU without that instruction set is undefined (typically `SIGILL`), so it
+compiled in (BMI1+BMI2, then BMI1, then the loop). Calling a BMI or SSSE3
+function on a CPU without that instruction set is undefined (typically `SIGILL`), so it
 is up to you to pick an implementation that matches the machine the code
 runs on. A future ISA path (e.g. AVX2) will get its own
 `_C_VARINT_DISABLE_<ISA>` / `_C_VARINT_HAVE_<ISA>` macros.
@@ -176,8 +179,8 @@ cc main.c $(pkg-config --cflags --libs c_varint)
 ```c
 #include <c_varint.h>
 
-// The fast paths read 8 bytes (uint32) or 16 bytes (uint64) from the buffer,
-// so make sure that many bytes are readable.
+// The fast paths read 8 or 16 bytes from the buffer (see the table above),
+// so make sure 16 bytes are readable.
 uint8_t buf[16] = {0xac, 0x02};
 retval_t r = decode_varint_uint64(buf); // best compiled-in implementation
                                         // r.value == 300, r.length == 2

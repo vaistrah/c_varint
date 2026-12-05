@@ -53,6 +53,7 @@ endfunction()
 
 c_varint_detect_cpu_feature(bmi  C_VARINT_CPU_HAS_BMI1)
 c_varint_detect_cpu_feature(bmi2 C_VARINT_CPU_HAS_BMI2)
+c_varint_detect_cpu_feature(ssse3 C_VARINT_CPU_HAS_SSSE3)
 
 if(C_VARINT_CPU_HAS_BMI1)
   set(_c_varint_no_bmi1 OFF)
@@ -64,9 +65,15 @@ if(C_VARINT_CPU_HAS_BMI2)
 else()
   set(_c_varint_no_bmi2 ON)
 endif()
+if(C_VARINT_CPU_HAS_SSSE3)
+  set(_c_varint_no_ssse3 OFF)
+else()
+  set(_c_varint_no_ssse3 ON)
+endif()
 
-option(C_VARINT_DISABLE_BMI1 "Compile out BMI1 decoders (also removes BMI1+BMI2); default: auto-detected" ${_c_varint_no_bmi1})
+option(C_VARINT_DISABLE_BMI1 "Compile out BMI1 decoders (also removes BMI1+BMI2 and SSSE3+BMI1); default: auto-detected" ${_c_varint_no_bmi1})
 option(C_VARINT_DISABLE_BMI2 "Compile out BMI2 (pext) implementations; default: auto-detected" ${_c_varint_no_bmi2})
+option(C_VARINT_DISABLE_SSSE3 "Compile out SSSE3 implementations; default: auto-detected" ${_c_varint_no_ssse3})
 
 if(NOT C_VARINT_DISABLE_BMI1 AND NOT C_VARINT_CPU_HAS_BMI1)
   message(WARNING "c_varint: BMI1 path enabled but the build host CPU lacks BMI1; "
@@ -76,12 +83,19 @@ if(NOT C_VARINT_DISABLE_BMI2 AND NOT C_VARINT_CPU_HAS_BMI2)
   message(WARNING "c_varint: BMI2 path enabled but the build host CPU lacks BMI2; "
                   "calling the *_bmi2* functions on this machine will fault")
 endif()
+if(NOT C_VARINT_DISABLE_SSSE3 AND NOT C_VARINT_CPU_HAS_SSSE3)
+  message(WARNING "c_varint: SSSE3 path enabled but the build host CPU lacks SSSE3; "
+                  "calling the *_ssse3* functions on this machine will fault")
+endif()
 
 # Variables read by #cmakedefine in c_varint_config.h.in.
 set(_C_VARINT_DISABLE_BMI1 ${C_VARINT_DISABLE_BMI1})
 set(_C_VARINT_DISABLE_BMI2 ${C_VARINT_DISABLE_BMI2})
-message(STATUS "c_varint: CPU has bmi1=${C_VARINT_CPU_HAS_BMI1} bmi2=${C_VARINT_CPU_HAS_BMI2}; "
-               "C_VARINT_DISABLE_BMI1=${C_VARINT_DISABLE_BMI1} C_VARINT_DISABLE_BMI2=${C_VARINT_DISABLE_BMI2}")
+set(_C_VARINT_DISABLE_SSSE3 ${C_VARINT_DISABLE_SSSE3})
+message(STATUS "c_varint: CPU has bmi1=${C_VARINT_CPU_HAS_BMI1} bmi2=${C_VARINT_CPU_HAS_BMI2} "
+               "ssse3=${C_VARINT_CPU_HAS_SSSE3}; "
+               "C_VARINT_DISABLE_BMI1=${C_VARINT_DISABLE_BMI1} C_VARINT_DISABLE_BMI2=${C_VARINT_DISABLE_BMI2} "
+               "C_VARINT_DISABLE_SSSE3=${C_VARINT_DISABLE_SSSE3}")
 
 configure_file(
   ${CMAKE_CURRENT_SOURCE_DIR}/cmake/c_varint_config.h.in
